@@ -1,0 +1,241 @@
+import cv2
+import numpy as np
+import time
+import mediapipe as mp
+
+
+mp_hands = mp.solutions.hands
+mp_drawing = mp.solutions.drawing_utils
+mp_face_mesh = mp.solutions.face_mesh
+
+
+roboto_path = "Roboto-Bold.ttf"
+freetype = None
+try:
+    freetype = cv2.freetype.createFreeType2()
+    freetype.loadFontData(fontFileName=roboto_path, id=0)
+    roboto_loaded = True
+except Exception:
+    roboto_loaded = False
+
+def draw_text(img, text, pos=(10, 40), font_size=28, color=(255, 255, 255), bold=True):
+    x, y = pos
+    if roboto_loaded and freetype:
+        try:
+            if bold:
+                freetype.putText(img, text, (x, y), fontHeight=font_size, color=(30, 30, 30), thickness=-1)
+                freetype.putText(img, text, (x + 1, y + 1), fontHeight=font_size, color=color, thickness=-1)
+            else:
+                freetype.putText(img, text, (x, y), fontHeight=font_size, color=color, thickness=-1)
+            return
+        except Exception:
+            pass
+    cv2.putText(img, text, pos, cv2.FONT_HERSHEY_SIMPLEX, 0.8, (0, 0, 0), 2, cv2.LINE_AA)
+    cv2.putText(img, text, pos, cv2.FONT_HERSHEY_SIMPLEX, 0.8, color, 1, cv2.LINE_AA)
+
+
+def _is_finger_open(lm, tip, pip):
+    return lm[tip].y < lm[pip].y
+
+def _thumb_direction(lm):
+    tip = lm[4]
+    mcp = lm[2]
+    dy = tip.y - mcp.y
+    if dy < -0.035:
+        return +1
+    if dy > 0.035:
+        return -1
+    return 0
+
+def classify_hand_gesture(lm_list, frame_shape):
+    lm = lm_list
+    fingers_open = [
+        _is_finger_open(lm, 8, 6),
+        _is_finger_open(lm, 12, 10),
+        _is_finger_open(lm, 16, 14),
+        _is_finger_open(lm, 20, 18),
+    ]
+    open_count = sum(fingers_open)
+
+    if open_count >= 3:
+        return "HELLO"
+    if open_count == 0:
+        td = _thumb_direction(lm)
+        return "YES" if td == +1 else "NO" if td == -1 else "FIST"
+    return None
+
+
+def classify_emotion(lm, frame_shape):
+   
+    lip_left = lm[61]
+    lip_right = lm[291]
+    lip_top = lm[13]
+    lip_bottom = lm[14]
+    
+    brow_left = lm[70]
+    brow_right = lm[300]
+
+    
+    mouth_width = abs(lip_right.x - lip_left.x)
+    mouth_height = abs(lip_bottom.y - lip_top.y)
+
+    
+    brow_avg_y = (brow_left.y + brow_right.y) / 2
+    lip_top_y = lip_top.y
+
+    
+    if mouth_height > 0.03 and mouth_width > 0.08:
+        return "HAPPY"
+    elif brow_avg_y < lip_top_y - 0.02:
+        return "FROWNING"
+    else:
+        return "NEUTRAL"
+
+
+
+class Button:
+    def __init__(self, label, x, y, w, h, get_state=None, on_click=None):
+        self.label = label
+        self.rect = (x, y, w, h)
+        self.get_state = get_state
+        self.on_click = on_click
+
+    def draw(self, frame):
+        x, y, w, h = self.rect
+        state = self.get_state() if self.get_state else None
+        fill = (50, 130, 200) if state is True else (70, 70, 70)
+
+        cv2.rectangle(frame, (x, y), (x+w, y+h), (30, 30, 30), -1)
+        cv2.rectangle(frame, (x+2, y+2), (x+w-2, y+h-2), fill, -1)
+        cv2.rectangle(frame, (x, y), (x+w, y+h), (230, 230, 230), 1)
+
+        (tw, th), _ = cv2.getTextSize(self.label, cv2.FONT_HERSHEY_SIMPLEX, 0.5, 1)
+        tx = x + (w - tw)//2
+        ty = y + (h + th)//2 - 2
+        cv2.putText(frame, self.label, (tx, ty), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (230,230,230), 1, cv2.LINE_AA)
+
+    def hit(self, px, py):
+        x, y, w, h = self.rect
+        return x <= px <= x+w and y <= py <= y+h
+
+
+def main():
+    cap = cv2.VideoCapture(0)
+    if not cap.isOpened():
+        print("Camera not found.")
+        return
+
+    state = {
+        "running": True,
+        "show_emotion": True,
+        "multicolor": True,
+        "quit": False,
+    }
+
+    BTN_W, BTN_H, PAD = 150, 42, 10
+    buttons = [
+        Button("Start/Stop", 10, 10, BTN_W, BTN_H,
+               lambda: state["running"],
+               lambda: state.update({"running": not state["running"]})),
+        Button("Emotions", 10 + BTN_W + PAD, 10, BTN_W, BTN_H,
+               lambda: state["show_emotion"],
+               lambda: state.update({"show_emotion": not state["show_emotion"]})),
+        Button("Multicolor", 10 + 2*(BTN_W+PAD), 10, BTN_W, BTN_H,
+               lambda: state["multicolor"],
+               lambda: state.update({"multicolor": not state["multicolor"]})),
+        Button("Quit (Q/ESC)", 10 + 3*(BTN_W+PAD), 10, BTN_W, BTN_H,
+               lambda: None, lambda: state.update({"quit": True})),
+    ]
+
+    def on_mouse(event, x, y, flags, param):
+        if event == cv2.EVENT_LBUTTONDOWN:
+            for b in buttons:
+                if b.hit(x, y) and b.on_click:
+                    b.on_click()
+
+    cv2.namedWindow("AI Hand & Facial Gesture Recognition", cv2.WINDOW_NORMAL)
+    cv2.setMouseCallback("AI Hand & Facial Gesture Recognition", on_mouse)
+
+    fps_t0 = time.time()
+    fps_cnt = 0
+    fps_val = 0.0
+
+    with mp_hands.Hands(static_image_mode=False, max_num_hands=1) as hands, \
+         mp_face_mesh.FaceMesh(max_num_faces=1, refine_landmarks=True) as face_mesh:
+
+        color_phase = 0.0
+
+        while True:
+            ret, frame = cap.read()
+            if not ret:
+                break
+            frame = cv2.flip(frame, 1)
+            h, w = frame.shape[:2]
+
+            fps_cnt += 1
+            if fps_cnt >= 10:
+                now = time.time()
+                dt = now - fps_t0
+                fps_val = fps_cnt / dt if dt > 0 else 0.0
+                fps_cnt = 0
+                fps_t0 = now
+
+            cv2.rectangle(frame, (0, 0), (w, BTN_H + 20), (25, 25, 25), -1)
+            for b in buttons:
+                b.draw(frame)
+
+            gesture_text = ""
+            emotion_text = ""
+            if state["running"]:
+                rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
+
+                
+                hand_results = hands.process(rgb)
+                color_phase += 0.03
+                if color_phase > 2*np.pi:
+                    color_phase -= 2*np.pi
+                base_color1 = (
+                    int(127 + 128*np.sin(color_phase)),
+                    int(127 + 128*np.sin(color_phase + 2.094)),
+                    int(127 + 128*np.sin(color_phase + 4.188))
+                )
+                if hand_results.multi_hand_landmarks:
+                    lm = hand_results.multi_hand_landmarks[0]
+                    if state["multicolor"]:
+                        mp_drawing.draw_landmarks(frame, lm, mp_hands.HAND_CONNECTIONS,
+                                                  mp_drawing.DrawingSpec(color=base_color1, thickness=2, circle_radius=2),
+                                                  mp_drawing.DrawingSpec(color=(200, 255, 100), thickness=2))
+                    gesture = classify_hand_gesture(lm.landmark, frame.shape)
+                    if gesture:
+                        gesture_text = gesture
+
+               
+                face_results = face_mesh.process(rgb)
+                if face_results.multi_face_landmarks and state["show_emotion"]:
+                    face_lm = face_results.multi_face_landmarks[0].landmark
+                    emotion_text = classify_emotion(face_lm, frame.shape)
+
+            label = ""
+            if gesture_text:
+                label = f"Gesture: {gesture_text}"
+            elif emotion_text:
+                label = f"Emotion: {emotion_text}"
+
+            if label:
+                draw_text(frame, label, (10, BTN_H + 40), font_size=32)
+
+            cv2.putText(frame, f"FPS: {fps_val:.1f}", (w - 120, BTN_H - 8),
+                        cv2.FONT_HERSHEY_SIMPLEX, 0.6, (200,200,200), 1, cv2.LINE_AA)
+
+            cv2.imshow("AI Hand & Facial Gesture Recognition", frame)
+
+            key = cv2.waitKey(1) & 0xFF
+            if key in [ord('q'), 27] or state["quit"]:
+                break
+
+    cap.release()
+    cv2.destroyAllWindows()
+
+if __name__ == "__main__":
+    main()
+7
