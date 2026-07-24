@@ -2,6 +2,7 @@ import cv2
 import numpy as np
 import time
 import mediapipe as mp
+import statistics as st
 
 
 mp_hands = mp.solutions.hands
